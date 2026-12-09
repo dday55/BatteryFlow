@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-09
+
 ### Fixed
 
 - Sankey junction: the reverse battery-discharge band was drawn inside the forward system band at the mixed-supply node, so the two translucent fills composited into a muddy smear right where the flows merge. Each flow now leaves the mixed-supply card from its own slice of the node edge, flush against its neighbour, so the fills sit edge to edge instead of on top of each other and the junction reads exactly like the charging state.
