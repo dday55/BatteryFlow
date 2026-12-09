@@ -136,7 +136,6 @@ public struct DualBranchSankeyView: View {
                 let maxThickness: CGFloat = 26
                 let batteryThickness: CGFloat = batteryWatts > 0 ? max(6, batRatio * maxThickness) : 0
                 let systemThickness: CGFloat = max(8, sysRatio * maxThickness)
-                let totalInputThickness = batteryThickness + systemThickness
 
                 // When plugged in and the battery is discharging, draw a reverse band
                 // from the battery card back into the mixed supply node so the energy
@@ -147,6 +146,18 @@ public struct DualBranchSankeyView: View {
                     : 0
                 let showReverse = reverseThickness > 0.5
 
+                // The mixed-supply card owns a stack of ports on its right edge: the battery
+                // link on top (charge outflow, or the reverse discharge inflow) and the system
+                // outflow flush beneath it. Each flow keeps its own slice, so the translucent
+                // fills sit edge to edge instead of on top of each other - the latter
+                // composited into a muddy smear at the junction. Zero gap keeps the merge
+                // reading as one continuous bus.
+                let batteryPortThickness = showReverse ? reverseThickness : batteryThickness
+                let busStackHeight = batteryPortThickness + systemThickness
+                let busStackTop = leftCenterY - busStackHeight / 2
+                let batteryPortY = busStackTop + batteryPortThickness / 2
+                let systemPortY = busStackTop + batteryPortThickness + systemThickness / 2
+
                 ZStack {
                     // Discharge feedback: battery feeds back into the mixed supply bus.
                     if showReverse {
@@ -154,7 +165,7 @@ public struct DualBranchSankeyView: View {
                             startX: endX,
                             startY: topRightCenterY,
                             endX: startX,
-                            endY: leftCenterY,
+                            endY: batteryPortY,
                             startThickness: reverseThickness,
                             endThickness: reverseThickness
                         )
@@ -172,7 +183,7 @@ public struct DualBranchSankeyView: View {
                     }
 
                     // Retain thickness 0 view for smooth 0 <-> n growth via Animatable
-                    let batStartY = leftCenterY - (totalInputThickness / 2) + (batteryThickness / 2)
+                    let batStartY = batteryPortY
                     SankeyFlowBand(
                         startX: startX,
                         startY: batStartY,
@@ -192,9 +203,7 @@ public struct DualBranchSankeyView: View {
                         )
                     )
 
-                    let sysStartY = batteryThickness > 0
-                        ? leftCenterY + (totalInputThickness / 2) - (systemThickness / 2)
-                        : leftCenterY
+                    let sysStartY = systemPortY
 
                     SankeyFlowBand(
                         startX: startX,
@@ -253,7 +262,7 @@ public struct DualBranchSankeyView: View {
                                     startX: endX,
                                     startY: topRightCenterY,
                                     endX: startX,
-                                    endY: leftCenterY,
+                                    endY: batteryPortY,
                                     startThickness: reverseThickness,
                                     endThickness: reverseThickness,
                                     time: t,
