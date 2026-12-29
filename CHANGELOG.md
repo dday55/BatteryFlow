@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-29
+
+### Fixed
+
+- macOS 27: charging control now uses the system's built-in charge limit (PowerUI manual charge limit). macOS 27 removed the `bfF0`/`bfD0`/`bfE0` SMC keys, so the privileged helper could never write them and the app kept showing an Install button after every relaunch. The native path needs no helper or admin approval, restricts the slider to the limits the Mac offers (80–100% here), and clears the limit for 100% or Full charge.
+- Charge-control failures are no longer hidden when a helper is configured, and the Install button only appears when a helper is actually missing rather than for any SMC write failure.
+- Battery health: macOS 27 moved `AppleRawMaxCapacity`, `AppleRawCurrentCapacity` and `DesignCapacity` into the nested `BatteryData` dictionary. Reading them only from the top level returned nil, so the health tile showed “—”. The telemetry reader now falls back to `BatteryData`.
+- Full-charge mode now moves the threshold slider to 100%. Leaving it (or dragging the slider below 100%) restores the previously chosen threshold, which is persisted across relaunches.
+- `build.sh`: fall back to an older installed SDK when the default macOS 27.3 SDK is newer than the installed clang and fails to link, and stamp the app with the declared macOS 13 deployment target so LaunchServices can open it.
+
 ## [1.1.1] - 2026-12-09
 
 ### Fixed

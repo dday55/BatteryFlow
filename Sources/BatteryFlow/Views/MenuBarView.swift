@@ -159,8 +159,15 @@ public struct MenuBarView: View {
             Slider(value: Binding(
                 get: { Double(power.chargeLimit) },
                 set: { power.chargeLimit = Int($0) }
-            ), in: 60...100, step: 5)
+            ), in: Double(power.minimumChargeLimit)...100, step: 5)
             .accentColor(.accentColor)
+
+            if let notice = power.chargeLimitNotice {
+                Text(notice)
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             Picker("", selection: $power.operationMode) {
                 ForEach(PowerOperationMode.allCases) { mode in
@@ -215,19 +222,18 @@ public struct MenuBarView: View {
             }
 
         case .failed(let message):
-            if power.helperConfigured {
-                // Suppress persistent failure banner if already authorized to avoid clutter
-                EmptyView()
-            } else {
-                HStack(spacing: 6) {
-                    Image(systemName: "xmark.octagon.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(.orange)
-                    Text(message)
-                        .font(.system(size: 10))
-                        .foregroundColor(.orange)
-                        .lineLimit(2)
-                    Spacer()
+            HStack(spacing: 6) {
+                Image(systemName: "xmark.octagon.fill")
+                    .font(.system(size: 10))
+                    .foregroundColor(.orange)
+                Text(message)
+                    .font(.system(size: 10))
+                    .foregroundColor(.orange)
+                    .lineLimit(2)
+                Spacer()
+                // Reinstalling cannot help when the helper is already authorized or when
+                // macOS's own charge limit is in use; only offer it when it is actually missing.
+                if !power.usesNativeChargeControl && !power.helperConfigured {
                     Button(L10n.t("controls.install")) {
                         power.installChargeHelper()
                     }

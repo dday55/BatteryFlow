@@ -51,7 +51,7 @@ jobs:
 
           1. Open the DMG and drag **BatteryFlow** into **Applications**.
           2. Launch the app from Applications.
-          3. Approve the one-time admin prompt to install the charge-limit helper.
+          3. On macOS 27 or later, pick a charge limit in BatteryFlow; the system enforces it natively without a helper or admin approval. On older macOS versions, approve the one-time admin prompt to install the charge-limit helper.
           EOF
 
       - name: Publish GitHub Release

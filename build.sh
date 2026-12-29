@@ -4,23 +4,47 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 
+CACHE_DIR="${DIR}/.cache"
+mkdir -p "$CACHE_DIR"
+
+# A macOS 27.3 SDK can be newer than the installed clang (tapi rejects its arm64e.x1
+# architecture). If the default SDK cannot link a trivial program, fall back to the
+# newest installed SDK that does, so local builds keep working without a full Xcode update.
+CLANG_SDK_FLAG=""
+SWIFT_SDK_FLAG=""
+# Without an explicit deployment target recent Swift toolchains stamp the binary
+# with a future minos (28.0 on this machine), which LaunchServices refuses to
+# launch on the current OS (kLSUnsupportedLaunchArchErr). Match Info.plist.
+ARCH="$(uname -m)"
+MACOS_MIN="13.0"
+SDK_PROBE="$CACHE_DIR/sdk-probe.c"
+printf 'int main(void) { return 0; }\n' > "$SDK_PROBE"
+if ! clang "$SDK_PROBE" -o "$CACHE_DIR/sdk-probe" >/dev/null 2>&1; then
+  for sdk in $(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX2*.sdk 2>/dev/null | sort -rV); do
+    if clang -isysroot "$sdk" "$SDK_PROBE" -o "$CACHE_DIR/sdk-probe" >/dev/null 2>&1; then
+      CLANG_SDK_FLAG="-isysroot $sdk"
+      SWIFT_SDK_FLAG="-sdk $sdk"
+      echo "==> 默认 SDK 与当前编译器不兼容，改用 SDK: $sdk"
+      break
+    fi
+  done
+fi
+
 echo "==> 正在编译限充 SMC 助手..."
-clang -O2 -Wall -Wextra \
+clang $CLANG_SDK_FLAG -O2 -Wall -Wextra -mmacosx-version-min=$MACOS_MIN \
   -framework IOKit -framework CoreFoundation \
   Native/batteryflow-smc.c -o batteryflow-smc
 
 echo "==> 正在编译 BatteryFlow (Swift原生极轻量菜单栏应用)..."
 
-CACHE_DIR="${DIR}/.cache"
-mkdir -p "$CACHE_DIR"
-
-swiftc -O -swift-version 6 \
+swiftc $SWIFT_SDK_FLAG -O -swift-version 6 -target "$ARCH-apple-macosx$MACOS_MIN" \
   -module-cache-path "$CACHE_DIR" \
   -parse-as-library \
   Sources/BatteryFlow/L10n.swift \
   Sources/BatteryFlow/Models/PowerModels.swift \
   Sources/BatteryFlow/Services/SMCController.swift \
   Sources/BatteryFlow/Services/ChargeLimiter.swift \
+  Sources/BatteryFlow/Services/NativeChargeLimiter.swift \
   Sources/BatteryFlow/Services/SMCReader.swift \
   Sources/BatteryFlow/Services/PowerManager.swift \
   Sources/BatteryFlow/Services/LaunchAtLogin.swift \

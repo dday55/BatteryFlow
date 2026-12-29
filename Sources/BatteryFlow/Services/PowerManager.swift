@@ -13,9 +13,29 @@ public final class PowerManager: ObservableObject {
     @Published private(set) var chargeControlState: ChargeControlState = .unknown
     /// Whether helper + sudoers is configured (cached to avoid repeated sudo spawns in view body)
     @Published private(set) var helperConfigured: Bool = false
+    /// True when this Mac uses the built-in macOS charge limit instead of the SMC helper.
+    @Published private(set) var usesNativeChargeControl = false
+    /// Lowest charge limit the active backend accepts (60 for SMC, 80+ for the native limit).
+    @Published private(set) var minimumChargeLimit = 60
+    /// One-off notice shown after a saved limit was raised to the native minimum.
+    @Published private(set) var chargeLimitNotice: String?
     @Published public var chargeLimit: Int {
         didSet {
             UserDefaults.standard.set(chargeLimit, forKey: "chargeLimit")
+            if !isAdjustingNativeMinimum { chargeLimitNotice = nil }
+            // Dragging the slider below 100% while Full charge is selected is an explicit
+            // choice to leave full-charge mode; keep the newly chosen threshold.
+            if operationMode == .fullCharge, chargeLimit < 100, !isSyncingLimitWithMode {
+                lastNonFullChargeLimit = chargeLimit
+                UserDefaults.standard.set(chargeLimit, forKey: "lastNonFullChargeLimit")
+                isSyncingLimitWithMode = true
+                operationMode = .smartBypass
+                isSyncingLimitWithMode = false
+            }
+            if operationMode != .fullCharge {
+                lastNonFullChargeLimit = chargeLimit
+                UserDefaults.standard.set(chargeLimit, forKey: "lastNonFullChargeLimit")
+            }
             enforceChargeLimit(force: true)
             // Limit change affects bypass determination; trigger an immediate resample
             refreshSnapshot()
@@ -24,6 +44,28 @@ public final class PowerManager: ObservableObject {
     @Published public var operationMode: PowerOperationMode = .smartBypass {
         didSet {
             UserDefaults.standard.set(operationMode.rawValue, forKey: "operationMode")
+            if operationMode != oldValue {
+                if operationMode == .fullCharge {
+                    // The threshold slider mirrors full charge at its maximum.
+                    if chargeLimit < 100 {
+                        lastNonFullChargeLimit = chargeLimit
+                        UserDefaults.standard.set(chargeLimit, forKey: "lastNonFullChargeLimit")
+                    }
+                    if chargeLimit != 100 {
+                        isSyncingLimitWithMode = true
+                        chargeLimit = 100
+                        isSyncingLimitWithMode = false
+                    }
+                } else if oldValue == .fullCharge, !isSyncingLimitWithMode {
+                    // Leaving full charge restores the threshold chosen before it.
+                    let restored = min(100, max(minimumChargeLimit, lastNonFullChargeLimit))
+                    if chargeLimit != restored {
+                        isSyncingLimitWithMode = true
+                        chargeLimit = restored
+                        isSyncingLimitWithMode = false
+                    }
+                }
+            }
             enforceChargeLimit(force: true)
         }
     }
@@ -49,6 +91,17 @@ public final class PowerManager: ObservableObject {
     private var isSystemAwake = true
     private var lastPolicySignature = ""
     private var lastPolicyAppliedAt = Date.distantPast
+    private var chargeBackendReady = false
+    private var isAdjustingNativeMinimum = false
+    private var isSyncingLimitWithMode = false
+    private var lastNonFullChargeLimit = 80
+    private enum NativeLimitTarget: Equatable {
+        case limit(Int)
+        case disabled
+    }
+    private var desiredNativeTarget: NativeLimitTarget?
+    private var nativeApplyInFlight = false
+    private var lastNativeApplyAt = Date.distantPast
 
     private init() {
         let savedLimit = UserDefaults.standard.integer(forKey: "chargeLimit")
@@ -59,6 +112,19 @@ public final class PowerManager: ObservableObject {
             self.operationMode = savedMode
         }
 
+        let savedRegularLimit = UserDefaults.standard.integer(forKey: "lastNonFullChargeLimit")
+        if self.operationMode == .fullCharge {
+            // Keep the threshold that was active before full charge so leaving it can restore it.
+            self.lastNonFullChargeLimit = savedRegularLimit > 0
+                ? savedRegularLimit
+                : (self.chargeLimit < 100 ? self.chargeLimit : 80)
+            self.chargeLimit = 100
+            UserDefaults.standard.set(100, forKey: "chargeLimit")
+        } else {
+            self.lastNonFullChargeLimit = self.chargeLimit
+            UserDefaults.standard.set(self.chargeLimit, forKey: "lastNonFullChargeLimit")
+        }
+
         refreshSnapshot()
         setupIOKitNotification()
         setupSystemObservers()
@@ -66,6 +132,10 @@ public final class PowerManager: ObservableObject {
         // Continuous 1s sampling: SMC current/voltage/power/temperature are second-level data,
         // no longer relying on MenuBarExtra's unreliable onAppear/onDisappear for sampling rate.
         startSamplingTimer()
+
+        // Pick the charging backend once: macOS 27+ exposes a native charge limit
+        // (no helper or admin prompt), older systems keep using the SMC helper.
+        detectChargeBackend()
     }
 
     // Note: PowerManager is an application-lifetime singleton (init is private).
@@ -244,8 +314,119 @@ public final class PowerManager: ObservableObject {
 
     // MARK: - Charge Limit Control
 
+    /// Resolves which charge-control backend is available.
+    /// Probing spawns a short-lived osascript/sudo process, so it runs off the main thread;
+    /// enforcement stays paused (`chargeBackendReady == false`) until the probe completes.
+    private func detectChargeBackend() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let status = NativeChargeLimiter.status()
+            if let status, status.supported {
+                NSLog("[BatteryFlow] native charge limit available (available: %@, enabled: %d, limit: %d)",
+                      status.available.map(String.init).joined(separator: ","),
+                      status.enabled ? 1 : 0, status.limit)
+                Task { @MainActor [weak self] in
+                    self?.activateNativeChargeControl(status)
+                }
+                return
+            }
+            let configured = ChargeLimiter.isConfigured
+            NSLog("[BatteryFlow] native charge limit unavailable, SMC helper configured: %d", configured ? 1 : 0)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.helperConfigured = configured
+                self.chargeBackendReady = true
+                self.enforceChargeLimit(force: true)
+            }
+        }
+    }
+
+    /// Switches to the system charge limit used on macOS 27+, where the SMC charge keys are gone.
+    private func activateNativeChargeControl(_ status: NativeChargeLimitStatus) {
+        usesNativeChargeControl = true
+        let offered = status.available.filter { $0 > 0 && $0 <= 100 }
+        if let lowest = offered.min() {
+            minimumChargeLimit = lowest
+        } else {
+            minimumChargeLimit = 80
+        }
+        chargeBackendReady = true
+
+        // A limit saved on an older macOS may be below what the native limit supports.
+        if chargeLimit < minimumChargeLimit {
+            isAdjustingNativeMinimum = true
+            chargeLimit = minimumChargeLimit
+            isAdjustingNativeMinimum = false
+            chargeLimitNotice = L10n.f("controls.nativeLimitAdjusted", minimumChargeLimit)
+        }
+        enforceChargeLimit(force: true)
+    }
+
+    private func nativeTarget() -> NativeLimitTarget {
+        if operationMode == .fullCharge || chargeLimit >= 100 { return .disabled }
+        return .limit(chargeLimit)
+    }
+
+    /// Applies the policy through macOS's built-in charge limit. The client call blocks for
+    /// roughly a second, so it runs on a background queue and publishes its result on main.
+    private func enforceNativeChargeLimit(force: Bool) {
+        let target = nativeTarget()
+        let policyChanged = target != desiredNativeTarget
+        let needsPeriodicReassert = Date().timeIntervalSince(lastNativeApplyAt) >= 60
+
+        if nativeApplyInFlight {
+            // Remember the newest request; the in-flight completion re-runs enforcement.
+            desiredNativeTarget = target
+            return
+        }
+        guard force || policyChanged || needsPeriodicReassert else { return }
+
+        desiredNativeTarget = target
+        lastNativeApplyAt = Date()
+        nativeApplyInFlight = true
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result: (ok: Bool, message: String)
+            switch target {
+            case .limit(let value):
+                result = NativeChargeLimiter.apply(limit: value)
+            case .disabled:
+                result = NativeChargeLimiter.disable()
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.nativeApplyInFlight = false
+                if result.ok {
+                    let newState: ChargeControlState
+                    switch target {
+                    case .limit(let value):
+                        newState = .applied(value)
+                    case .disabled:
+                        newState = .reset
+                    }
+                    if self.chargeControlState != newState {
+                        NSLog("[BatteryFlow] native charge limit updated: %@", String(describing: target))
+                    }
+                    self.chargeControlState = newState
+                } else {
+                    NSLog("[BatteryFlow] native charge limit failed: %@", result.message)
+                    self.chargeControlState = .failed(result.message)
+                }
+                // The user may have changed the slider while the request was in flight.
+                if self.nativeTarget() != target {
+                    self.enforceChargeLimit(force: true)
+                }
+            }
+        }
+    }
+
     /// Invokes helper only when policy actually changes to avoid forking sudo every second.
     private func enforceChargeLimit(force: Bool = false) {
+        guard chargeBackendReady else { return }
+        if usesNativeChargeControl {
+            enforceNativeChargeLimit(force: force)
+            return
+        }
+
         // After installing helper in terminal, next sample retries automatically without restarting the app.
         let force = force || (chargeControlState == .helperMissing && ChargeLimiter.isHelperInstalled)
 
@@ -372,9 +553,19 @@ enum PowerSampler {
             }
 
             snapshot.cycleCount = intValue(service, "CycleCount") ?? snapshot.cycleCount
-            snapshot.currentCapacityMah = intValue(service, "AppleRawCurrentCapacity") ?? snapshot.currentCapacityMah
-            snapshot.maxCapacityMah = intValue(service, "AppleRawMaxCapacity") ?? snapshot.maxCapacityMah
-            snapshot.designCapacityMah = intValue(service, "DesignCapacity") ?? snapshot.designCapacityMah
+            // macOS 27 moved the raw mAh capacities into the nested BatteryData dictionary while
+            // keeping only percentage keys at the top level. Read top-level first for older
+            // systems, then fall back to BatteryData so health can still be computed.
+            let batteryData = dictionaryValue(service, "BatteryData")
+            let rawCurrentCapacity = intValue(service, "AppleRawCurrentCapacity")
+                ?? (batteryData?["AppleRawCurrentCapacity"] as? Int)
+            let rawMaxCapacity = intValue(service, "AppleRawMaxCapacity")
+                ?? (batteryData?["AppleRawMaxCapacity"] as? Int)
+            let designCapacity = intValue(service, "DesignCapacity")
+                ?? (batteryData?["DesignCapacity"] as? Int)
+            snapshot.currentCapacityMah = rawCurrentCapacity ?? snapshot.currentCapacityMah
+            snapshot.maxCapacityMah = rawMaxCapacity ?? snapshot.maxCapacityMah
+            snapshot.designCapacityMah = designCapacity ?? snapshot.designCapacityMah
 
             if let telemetry = dictionaryValue(service, "PowerTelemetryData") {
                 if let systemLoadMw = telemetry["SystemLoad"] as? Int, systemLoadMw > 0 {

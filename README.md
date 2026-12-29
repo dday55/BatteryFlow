@@ -20,7 +20,7 @@ A lightweight macOS menu bar battery monitor and charge limiter. Native SwiftUI,
 - **Second-level telemetry**: current, voltage, power and temperature read directly from AppleSMC; IOPS events for plug and battery state. Missing values show as `—`.
 - **Menu bar only**: LSUIElement, no Dock icon, click the battery item to open the panel.
 - **Launch at login**: a single toggle in the panel footer starts BatteryFlow automatically after you log in; no admin rights required.
-- **Charge limiting**: supports the new macOS SMC path (`bfF0` / `bfD0` / `bfE0`). The app ships a minimal privileged helper and asks for admin approval once on first launch.
+- **Charge limiting**: uses the system charge limit on macOS 27+ (no helper or admin approval), and the SMC path (`bfF0` / `bfD0` / `bfE0`) with a minimal privileged helper on older systems.
 - **Hardware details**: voltage, current, power, temperature, capacity, cycle count and health.
 - **Bilingual UI**: follows the system language (Chinese / English); restart the app after changing the system language.
 
@@ -52,7 +52,18 @@ Requirements: macOS with Xcode Command Line Tools (`swiftc`, `clang`, IOKit).
 
 ## Charge Limiting
 
-Recent macOS firmware removed `CH0B` / `CH0C` / `CHTE`. The new registers are `bfF0` (mode), `bfD0` (upper limit) and `bfE0` (lower limit); writing them requires root.
+Recent macOS firmware removed `CH0B` / `CH0C` / `CHTE`. On systems with the newer SMC path, the registers are `bfF0` (mode), `bfD0` (upper limit) and `bfE0` (lower limit); writing them requires root.
+
+### macOS 27 and newer
+
+macOS 27 no longer exposes the SMC charge keys (they read as unavailable even to root), so reinstalling the helper cannot fix an SMC write failure there. BatteryFlow detects this and switches to the Mac's built-in charge limit (the same control as System Settings → Battery → Charge Limit):
+
+- No helper installation, sudoers rule or administrator password is needed.
+- The selectable range is 80%–100% (100% means no limit); a saved lower threshold is raised to 80% with a notice.
+- The limit is enforced by the firmware, including while the app is closed, during sleep and across reboots. Because macOS handles the hysteresis itself, a battery above the limit is discharged to it while on power.
+- "Full charge" and a 100% threshold clear the limit.
+
+### Older systems (SMC helper)
 
 - On first launch, the app asks for admin approval and installs the helper from its own bundle to `/usr/local/libexec/batteryflow-smc`, with a minimal sudoers rule.
 - The helper only writes these three SMC keys and accepts only `status`, `reset` and `golden-gate`.

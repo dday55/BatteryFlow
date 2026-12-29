@@ -14,6 +14,7 @@
 "controls.helperInstalling" = "正在安装限充助手…";
 "controls.helperNeedsInstall" = "限充需要安装一次助手（管理员授权）";
 "controls.install" = "安装…";
+"controls.nativeLimitAdjusted" = "macOS 原生充电上限最低为 %d%%，已自动调整";
 "mode.smartBypass" = "智能旁路";
 "mode.chargeToLimit" = "充至上限";
 "mode.fullCharge" = "充满模式";

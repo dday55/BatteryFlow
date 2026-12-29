@@ -14,6 +14,7 @@
 "controls.helperInstalling" = "Installing charge helper…";
 "controls.helperNeedsInstall" = "Charge limiting needs a one-time helper install (admin approval)";
 "controls.install" = "Install…";
+"controls.nativeLimitAdjusted" = "The macOS charge limit starts at %d%%; adjusted automatically";
 "mode.smartBypass" = "Smart bypass";
 "mode.chargeToLimit" = "Charge to limit";
 "mode.fullCharge" = "Full charge";
